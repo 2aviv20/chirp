@@ -1,9 +1,11 @@
 package upstream
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -24,6 +26,8 @@ var (
 
 const dummyKey = "dummy-key-for-tests"
 
+var discard = slog.New(slog.NewTextHandler(io.Discard, nil))
+
 // serve starts a local server and counts the requests it receives.
 func serve(t *testing.T, handler http.HandlerFunc) (*Client, *int) {
 	t.Helper()
@@ -33,7 +37,7 @@ func serve(t *testing.T, handler http.HandlerFunc) (*Client, *int) {
 		handler(w, r)
 	}))
 	t.Cleanup(server.Close)
-	client, err := newClient(server.URL, config.NewSecret(dummyKey), config.Secret{})
+	client, err := newClient(server.URL, config.NewSecret(dummyKey), config.Secret{}, discard)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -155,31 +159,86 @@ func TestRequestsUseTheProxy(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	client, err := newClient("http://upstream.test", config.NewSecret(dummyKey), config.NewSecret(address.Host+":user:pass:word"))
+	var logs bytes.Buffer
+	logger := slog.New(slog.NewTextHandler(&logs, nil))
+	client, err := newClient("http://upstream.test", config.NewSecret(dummyKey), config.NewSecret(address.Host+":user:pass:word"), logger)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if err := client.CheckAccess(context.Background()); err != nil {
 		t.Error(err)
 	}
+	if !strings.Contains(logs.String(), "proxy_set=true") || strings.Contains(logs.String(), "pass") {
+		t.Errorf("log = %s", logs.String())
+	}
 }
 
 func TestNewValidatesWithoutLeaking(t *testing.T) {
 	key := config.NewSecret(dummyKey)
-	if _, err := New(config.Secret{}, config.Secret{}); err == nil {
+	if _, err := New(config.Secret{}, config.Secret{}, discard); err == nil {
 		t.Error("a missing key was accepted")
 	}
 	for _, proxy := range []string{
 		"SENTINEL", "SENTINEL:80", "SENTINEL:80:user", "SENTINEL:port:user:pass", "SENTINEL:0:user:pass",
 		"SENTINEL:65536:user:pass", ":80:user:SENTINEL", "SENTINEL:80::pass", "SENTINEL:80:user:",
 	} {
-		_, err := New(key, config.NewSecret(proxy))
+		_, err := New(key, config.NewSecret(proxy), discard)
 		if err == nil || strings.Contains(err.Error(), "SENTINEL") {
 			t.Errorf("%s: err = %v", proxy, err)
 		}
 	}
-	client, err := New(key, config.NewSecret("proxy.test:80:user:pass"))
+	client, err := New(key, config.NewSecret("proxy.test:80:user:pass"), discard)
 	if err != nil || client.base != "https://chirp.clerix.io" {
 		t.Errorf("client = %v, err = %v", client != nil, err)
+	}
+}
+
+func TestDiagnosticsAreUsefulAndSafe(t *testing.T) {
+	secretHeaders := []string{
+		"Set-Cookie", "id=SENTINEL", "X-Session", "SENTINEL", "X-Request-Id", "SENTINEL", "Location", "/?t=SENTINEL",
+	}
+	for name, tc := range map[string]struct {
+		handler http.HandlerFunc
+		want    []string
+	}{
+		"blocked": {
+			respond(403, "SENTINEL "+dummyKey, append(secretHeaders, "Content-Type", "text/html; charset=SENTINEL",
+				"ratelimit-limit", "90", "ratelimit-remaining", "89", "ratelimit-reset", "60", "ratelimit-scope", "ip-device",
+				"retry-after", "5")...),
+			[]string{
+				"level=WARN", "method=POST", "path=" + sessionPath, "status=403", "content_type=text/html", "duration=",
+				"tester_key_set=true", "proxy_set=false", "ratelimit-limit=90", "ratelimit-remaining=89",
+				"ratelimit-reset=60", "ratelimit-scope=ip-device", "retry-after=5",
+			},
+		},
+		"success": {
+			respond(201, `{"token":"SENTINEL"}`, append(secretHeaders, "Content-Type", "application/json")...),
+			[]string{"level=INFO", "status=201", "content_type=application/json"},
+		},
+		"odd headers": {
+			respond(500, "", "Content-Type", "/SENTINEL", "ratelimit-scope", "SENTINEL{}", "ratelimit-limit", "SENTINEL"+strings.Repeat("1", 40)),
+			[]string{"status=500", `content_type="missing or invalid"`, "ratelimit-scope=invalid", "ratelimit-limit=invalid"},
+		},
+		"no response": {
+			func(http.ResponseWriter, *http.Request) { panic(http.ErrAbortHandler) },
+			[]string{"level=WARN", "got no response", "duration=", "tester_key_set=true"},
+		},
+	} {
+		client, requests := serve(t, tc.handler)
+		var logs bytes.Buffer
+		client.logger = slog.New(slog.NewTextHandler(&logs, nil))
+		_ = client.CheckAccess(context.Background())
+
+		for _, want := range tc.want {
+			if !strings.Contains(logs.String(), want) {
+				t.Errorf("%s: log has no %s: %s", name, want, logs.String())
+			}
+		}
+		if strings.Contains(logs.String(), "SENTINEL") || strings.Contains(logs.String(), dummyKey) {
+			t.Errorf("%s: the log leaks: %s", name, logs.String())
+		}
+		if lines := strings.Count(logs.String(), "\n"); lines != 1 || *requests != 1 {
+			t.Errorf("%s: %d log lines for %d requests, want 1 and 1", name, lines, *requests)
+		}
 	}
 }

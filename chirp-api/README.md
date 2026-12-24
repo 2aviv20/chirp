@@ -50,6 +50,23 @@ It contacts only `https://chirp.clerix.io`, follows no redirects and never
 retries. When a response says that a limit is used up, or is a 429, it sends
 nothing until the advertised reset.
 
+Each request logs one line with the method, path, status, content type, duration,
+rate-limit headers, and whether a key and a proxy are set. The body, cookies and
+all other headers are never logged.
+
+If an error response is JSON, the error also shows its `error`, `code` and
+`message` fields. The service does not document its error format, so for any other
+object only field names are shown. Text is cut to 200 characters, and anything
+that could be a credential, URL or IP address is replaced by `[redacted]`. API
+clients never see these details.
+
+| Startup error | Meaning |
+| --- | --- |
+| `did not accept the tester key or session` | Status 401 |
+| `blocked the request` | Status 403. The service was reached and refused. The response does not have to say why, and the API does not retry. |
+| `rate limit was reached` | Status 429 |
+| Anything else with `got no response` in the log | A network, TLS or proxy failure |
+
 ### Secrets
 
 `TESTER_KEY` and `CHIRP_PROXY` must be ASCII without spaces or line breaks. The

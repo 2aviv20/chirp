@@ -204,9 +204,33 @@ Obtained by reading the decoder in the captured `/api/v1/boot` scripts and decod
 
 The exercise guide permits normal HTTPS requests to the service and use of the supplied proxies. The key works for 3 hours from its first request.
 
-- The Go client can open a session with the tester key. It handles HTTP errors and stops when an advertised limit is used up. It has been tested against local servers only.
+- The Go client requests a session with the tester key, handles HTTP errors and stops when an advertised limit is used up. This works against local servers.
+- The live service refuses that request; see Session Failure Investigation.
 - Live lookups and searches are not supported. They require passing the device check and signing requests.
 - Goja, a JavaScript engine for Go, was tested with invented scripts. The language features work, but it has no browser objects, so the device check would need invented device details. This was treated as a dead end.
+
+### Session Failure Investigation
+
+The Go client's `POST /api/v1/session` is refused, while the browser's succeeds. The comparison was made offline, from the captures and a local test server.
+
+**Confirmed:**
+
+- The service answered the Go client with status 403 and `{"error":"forbidden"}`, without rate-limit headers and without a proxy.
+- Both captured browser requests got status 201 with rate-limit headers.
+- The key in the terminal has 24 characters and matches the captured key.
+- The client reads `TESTER_KEY` unchanged and sends it once, in the `x-tester` header, as the exercise requires. A strict local server confirmed this with dummy keys.
+- Method, path, HTTP version, empty body and `Content-Length: 0` match the browser's request. Neither sends cookies.
+- One captured session request was the first in its capture, and the page response sets no cookie, so there is no sign of a required earlier step.
+- The Go client identifies itself as `Go-http-client/1.1`. It does not send `Accept`, `Accept-Language`, `Origin`, `Referer`, `Sec-Fetch-*` or `sec-ch-ua*`, which the browser does.
+
+**Assumptions, not confirmed:**
+
+- The service refuses the client because of how it identifies itself. This is the most likely cause, since the other parts of the request match. It could be a missing header, the `User-Agent`, or the TLS connection, which the captures do not show.
+- The refusal happens before rate limits are counted, because the headers are missing.
+
+**Open question for the organiser:** may non-browser clients open a session, and which headers must they send?
+
+No browser headers were copied, because that would disguise the client to get past a block.
 
 ### UI Limitations
 

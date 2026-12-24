@@ -7,7 +7,7 @@ The findings below come from the captures in `../network_har` and the original
 client in `../web_files`. The narrative notes are in `../research.md`.
 
 **Current state: enough for the data models and for local lookup and search. The
-live client can check access, but cannot look up or search.**
+live client is refused when it opens a session, and cannot look up or search.**
 
 The captures contain live keys and session tokens. Do not publish or commit them.
 
@@ -85,6 +85,18 @@ The captures contain live keys and session tokens. Do not publish or commit them
 - Effect: only opening a session is implemented, because that request is neither
   validated nor signed. See "Unsupported protocol features".
 
+### F-008: The Go client's session request is refused
+
+- Evidence: on 24 December 2026 at 14:08 the client's `POST /api/v1/session` got
+  status 403 and a JSON body with the error `forbidden`, without a proxy. The
+  response had no `ratelimit-*` headers, while both captured browser requests got
+  201 with them.
+- Ruled out: the key matches the captured one and is sent once, in `x-tester`.
+  Method, path, HTTP version and empty body match the browser's request.
+- Limits: the cause is not confirmed. What still differs is how the client
+  identifies itself. Details are in `../research.md`.
+- Effect: the live access check currently fails.
+
 ### Template
 
 ```
@@ -154,8 +166,8 @@ missing, so its lookups and searches return `model.ErrUnsupported`:
 | Renewing sessions | Nothing uses a session yet |
 | Several proxies | One is supported, so that requests are not spread to get around a limit |
 
-Only the session request has been written for the live service, and it has only
-been tested against local servers.
+Only the session request has been written for the live service, and the service
+refuses it (F-008).
 
 ## Integration options
 

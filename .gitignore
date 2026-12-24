@@ -8,3 +8,8 @@
 CHIRP_GUIDE.md
 
 /.vscode/
+
+# Local assistant files
+.claude/
+CLAUDE.md
+CLAUDE.local.md

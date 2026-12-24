@@ -40,7 +40,7 @@ func run() error {
 	}
 	logger := slog.New(slog.NewTextHandler(os.Stderr, nil))
 
-	source, err := newProvider(cfg)
+	source, err := newProvider(cfg, logger)
 	if err != nil {
 		return err
 	}
@@ -70,7 +70,7 @@ func run() error {
 }
 
 // newProvider is the one place that chooses the provider.
-func newProvider(cfg config.Config) (provider, error) {
+func newProvider(cfg config.Config, logger *slog.Logger) (provider, error) {
 	if cfg.Provider == config.ProviderMock {
 		mock, err := mockhttp.New(cfg.MockURL)
 		if err != nil {
@@ -78,7 +78,7 @@ func newProvider(cfg config.Config) (provider, error) {
 		}
 		return mock, nil
 	}
-	client, err := upstream.New(cfg.TesterKey, cfg.Proxy)
+	client, err := upstream.New(cfg.TesterKey, cfg.Proxy, logger)
 	if err != nil {
 		return nil, err
 	}

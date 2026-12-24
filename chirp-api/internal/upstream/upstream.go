@@ -13,8 +13,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
+	"mime"
 	"net/http"
 	"net/url"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -39,33 +42,30 @@ const (
 	maxPause     = time.Hour
 )
 
-var (
-	// ErrUnauthorized means the service did not accept the key or session.
-	ErrUnauthorized = errors.New("the upstream did not accept the tester key or session")
-	// ErrForbidden means the service blocked the request.
-	ErrForbidden = errors.New("the upstream blocked the request")
-)
-
 // Client is safe for concurrent use.
 type Client struct {
-	base string
-	key  config.Secret
-	http *http.Client
-	now  func() time.Time
+	base     string
+	key      config.Secret
+	proxySet bool
+	secrets  []string // values to remove from error messages
+	http     *http.Client
+	logger   *slog.Logger
+	now      func() time.Time
 
 	mu          sync.Mutex
 	pausedUntil time.Time
 }
 
 // New returns a Client. It sends nothing. The proxy is optional.
-func New(key, proxy config.Secret) (*Client, error) {
-	return newClient(BaseURL, key, proxy)
+func New(key, proxy config.Secret, logger *slog.Logger) (*Client, error) {
+	return newClient(BaseURL, key, proxy, logger)
 }
 
-func newClient(base string, key, proxy config.Secret) (*Client, error) {
+func newClient(base string, key, proxy config.Secret, logger *slog.Logger) (*Client, error) {
 	if !key.IsSet() {
 		return nil, errors.New("TESTER_KEY is required for the upstream provider")
 	}
+	secrets := []string{key.Reveal()}
 	transport := &http.Transport{TLSHandshakeTimeout: 10 * time.Second}
 	if proxy.IsSet() {
 		proxyURL, err := parseProxy(proxy)
@@ -73,11 +73,16 @@ func newClient(base string, key, proxy config.Secret) (*Client, error) {
 			return nil, err
 		}
 		transport.Proxy = http.ProxyURL(proxyURL)
+		password, _ := proxyURL.User.Password()
+		secrets = append(secrets, password, proxyURL.User.Username(), proxyURL.Hostname())
 	}
 	return &Client{
-		base: base,
-		key:  key,
-		now:  time.Now,
+		base:     base,
+		key:      key,
+		proxySet: proxy.IsSet(),
+		secrets:  secrets,
+		logger:   logger,
+		now:      time.Now,
 		http: &http.Client{
 			Transport: transport,
 			Timeout:   requestTimeout,
@@ -141,22 +146,17 @@ func (c *Client) do(ctx context.Context, method, path string) ([]byte, error) {
 		return nil, err
 	}
 	req.Header.Set("x-tester", c.key.Reveal())
+	start := time.Now()
 	resp, err := c.http.Do(req)
+	c.logRequest(method, path, resp, time.Since(start))
 	if err != nil {
 		return nil, err
 	}
 	defer resp.Body.Close()
 	c.recordLimits(resp)
 
-	switch {
-	case resp.StatusCode == http.StatusTooManyRequests:
-		return nil, model.ErrRateLimited
-	case resp.StatusCode == http.StatusUnauthorized:
-		return nil, ErrUnauthorized
-	case resp.StatusCode == http.StatusForbidden:
-		return nil, ErrForbidden
-	case resp.StatusCode < 200 || resp.StatusCode > 299:
-		return nil, fmt.Errorf("the upstream returned status %d", resp.StatusCode)
+	if resp.StatusCode < 200 || resp.StatusCode > 299 {
+		return nil, c.responseError(resp)
 	}
 	body, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseSize+1))
 	if err != nil {
@@ -166,6 +166,51 @@ func (c *Client) do(ctx context.Context, method, path string) ([]byte, error) {
 		return nil, errors.New("response is too large")
 	}
 	return body, nil
+}
+
+// Headers that are safe to log. Any other header may hold a cookie or token.
+var loggedHeaders = []string{
+	"ratelimit-limit", "ratelimit-remaining", "ratelimit-reset", "ratelimit-scope", "retry-after",
+}
+
+// safeValue matches the short, plain values expected in loggedHeaders.
+var safeValue = regexp.MustCompile(`^[A-Za-z0-9 ,:;=_-]{1,40}$`)
+
+// logRequest records the outcome of one request. It must never log the body,
+// other headers or any secret. A nil resp means that no response arrived.
+func (c *Client) logRequest(method, path string, resp *http.Response, duration time.Duration) {
+	attrs := []any{
+		"method", method,
+		"path", path,
+		"duration", duration.Round(time.Millisecond),
+		"tester_key_set", c.key.IsSet(),
+		"proxy_set", c.proxySet,
+	}
+	if resp == nil {
+		c.logger.Warn("upstream request got no response", attrs...)
+		return
+	}
+	// Parsing drops parameters, so only a type such as text/html is logged.
+	contentType, _, err := mime.ParseMediaType(resp.Header.Get("Content-Type"))
+	if err != nil || len(contentType) > 60 {
+		contentType = "missing or invalid"
+	}
+	attrs = append(attrs, "status", resp.StatusCode, "content_type", contentType)
+	for _, name := range loggedHeaders {
+		value := resp.Header.Get(name)
+		if value == "" {
+			continue
+		}
+		if !safeValue.MatchString(value) {
+			value = "invalid"
+		}
+		attrs = append(attrs, name, value)
+	}
+	level := slog.LevelInfo
+	if resp.StatusCode < 200 || resp.StatusCode > 299 {
+		level = slog.LevelWarn
+	}
+	c.logger.Log(context.Background(), level, "upstream response", attrs...)
 }
 
 func (c *Client) paused() bool {
