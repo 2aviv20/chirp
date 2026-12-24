@@ -1,0 +1,2 @@
+# Keeps gofmt clean in clones on Windows.
+*.go text eol=lf

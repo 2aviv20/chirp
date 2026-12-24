@@ -1,0 +1,10 @@
+# Captured traffic contains live keys and session tokens. Never commit it.
+/network_har/
+*.har
+
+.env
+
+# The exercise guide contains proxy credentials
+CHIRP_GUIDE.md
+
+/.vscode/
