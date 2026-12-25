@@ -322,3 +322,52 @@ implementation and dynamically changing Protobuf schema.
 
 The exact mechanism responsible for rejecting standalone HTTP clients
 during session creation remains an open research question.
+
+## UI behavior: Enter versus selecting a suggestion
+
+The frontend has two different search paths. Selecting a place suggestion with
+the mouse sends the resolved numeric ID:
+
+```javascript
+if (it.type === 'place') {
+  search({ place_id: it.id });
+}
+```
+
+Pressing Enter in the text box sends free text instead:
+
+```javascript
+$('q').addEventListener('keydown', (e) => {
+  if (e.key === 'Enter') {
+    search({ q: $('q').value.trim() });
+  }
+});
+```
+
+The captured `chirp.clerix.io_main_search_user_name.har` confirms the free-text
+request shape:
+
+```http
+POST /api/v1/search/posts
+Content-Type: application/json
+
+{"q":"classic_travel120"}
+```
+
+These modes are not equivalent. The reliable place-search workflow is:
+
+```text
+typed text
+    ↓
+GET /api/v1/typeahead?q=ams
+    ↓
+select the place suggestion
+    ↓
+extract place_id
+    ↓
+POST /api/v1/search/posts {"place_id": <id>}
+```
+
+Typing `amsterdam` and pressing Enter uses `{ "q": "amsterdam" }`, which is a
+free-text search and may return zero posts. A wrapper that accepts a city name
+should resolve the typeahead suggestion first and then search by `place_id`.

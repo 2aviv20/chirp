@@ -1,4 +1,5 @@
 from typing import Any
+import logging
 import httpx
 from fastapi import FastAPI
 from pydantic import BaseModel, Field
@@ -10,6 +11,27 @@ from app.chirp_client import ChirpBridge
 settings = load_settings()
 bridge = ChirpBridge(settings)
 app = FastAPI(title="Chirp API Wrapper", version="0.1.0")
+logger = logging.getLogger("uvicorn.error")
+
+
+def _masked_key(value: str) -> str:
+    if len(value) <= 8:
+        return "*" * len(value)
+    return f"{value[:4]}...{value[-4:]}"
+
+
+@app.on_event("startup")
+async def log_configuration() -> None:
+    logger.info(
+        "Chirp configuration: DEBUG=%d tester_key=%s key_length=%d base_url=%s proxies=%d",
+        int(settings.debug),
+        _masked_key(settings.tester_key),
+        len(settings.tester_key),
+        settings.base_url,
+        len(settings.proxies),
+    )
+    for index, proxy in enumerate(settings.proxies, start=1):
+        logger.info("Configured proxy %d: %s:%d", index, proxy.host, proxy.port)
 
 
 @app.exception_handler(httpx.HTTPStatusError)

@@ -1,5 +1,8 @@
 import asyncio
+import hashlib
 import json
+import logging
+import os
 import time
 from typing import Any
 import httpx
@@ -10,10 +13,24 @@ from app.proxy_pool import ProxyPool
 from app.rate_limiter import AsyncRateLimiter
 
 
+logger = logging.getLogger("uvicorn.error")
+logger.setLevel(logging.INFO)
+
+
+def _masked_secret(value: str) -> str:
+    if len(value) <= 8:
+        return "*" * len(value)
+    return f"{value[:4]}...{value[-4:]}"
+
+
+def _debug_enabled() -> bool:
+    return os.environ.get("CHIRP_DEBUG", "").lower() in {"1", "true", "yes", "on"}
+
+
 class ChirpBridge:
     def __init__(self, settings: Settings) -> None:
         self.settings = settings
-        self.pool = ProxyPool(settings.proxies)
+        self.pool = ProxyPool(settings.proxies, settings.proxy_state_file)
         self.lookup_limiter = AsyncRateLimiter(20.0)
         self.search_limiter = AsyncRateLimiter(5.0)
         self._session_lock = asyncio.Lock()
@@ -23,6 +40,14 @@ class ChirpBridge:
         self._valid_until: float = 0.0
         self._vm_ready: bool = False
         self._active_proxy: ProxyEntry | None = None
+
+        logger.info(
+            "Chirp client configured: tester_key=%s length=%d base_url=%s proxies=%d",
+            _masked_secret(settings.tester_key),
+            len(settings.tester_key),
+            settings.base_url,
+            len(settings.proxies),
+        )
 
         self._js = quickjs.Context()
         self._js.eval(
@@ -98,6 +123,13 @@ class ChirpBridge:
 
                 proxy = self.pool.next_proxy()
                 self._active_proxy = proxy
+                if _debug_enabled():
+                    logger.info(
+                        "Chirp session initialization: tester_key=%s proxy=%s reauthenticate=%s",
+                        _masked_secret(self.settings.tester_key),
+                        proxy.host if proxy else "direct",
+                        reauthenticate,
+                    )
                 async with self._client(proxy) as http:
                     if reauthenticate or not self._session_token:
                         r = await http.post("/api/v1/session", headers=self._headers(include_session=False))
@@ -108,6 +140,13 @@ class ChirpBridge:
                         reauthenticate = False
 
                     boot_r = await http.get("/api/v1/boot", headers=self._headers())
+                    if _debug_enabled():
+                        logger.info(
+                            "Chirp boot response: status=%d bytes=%d sha256=%s",
+                            boot_r.status_code,
+                            len(boot_r.content),
+                            hashlib.sha256(boot_r.content).hexdigest()[:16],
+                        )
                     if boot_r.status_code == 401:
                         self._session_token = None
                         self._vm_ready = False
@@ -124,6 +163,12 @@ class ChirpBridge:
                     ch_r = await http.get("/api/v1/challenge", headers=self._headers())
                     ch_r.raise_for_status()
                     ch = ch_r.json()
+                    if _debug_enabled():
+                        logger.info(
+                            "Chirp challenge received: bits=%s ttl_ms=%s",
+                            ch.get("bits"),
+                            ch.get("ttlMs"),
+                        )
 
                     pow_val = self._js.eval(f"globalThis.__chirp.pow({ch['nonce']!r}, {int(ch['bits'])})")
                     device_obj = json.loads(self._js.eval("JSON.stringify(globalThis.__chirp.device())"))
@@ -142,6 +187,8 @@ class ChirpBridge:
                     v_r.raise_for_status()
                     ttl_ms = float(v_r.json().get("ttlMs", ch.get("ttlMs", 150000)))
                     self._valid_until = time.time() + ttl_ms / 1000.0
+                    if _debug_enabled():
+                        logger.info("Chirp session validated: ttl_ms=%s", ttl_ms)
                     return
 
             raise RuntimeError("Unable to establish a valid Chirp session after re-authentication")
@@ -160,6 +207,21 @@ class ChirpBridge:
                     if body is not None:
                         headers["content-type"] = "application/json"
                     resp = await http.request(method, path_with_query, headers=headers, json=body)
+
+                    if _debug_enabled():
+                        logger.info(
+                            "Chirp response: method=%s path=%s status=%d content_type=%s bytes=%d attempt=%d",
+                            method,
+                            path_with_query,
+                            resp.status_code,
+                            resp.headers.get("content-type", ""),
+                            len(resp.content),
+                            attempt + 1,
+                        )
+                        logger.info(
+                            "Chirp current proxy: %s",
+                            f"{proxy.host}:{proxy.port}" if proxy else "direct",
+                        )
 
                     if resp.status_code in (401, 403) and attempt < 2:
                         self.pool.penalize(proxy, seconds=15.0)
@@ -180,6 +242,18 @@ class ChirpBridge:
                         decoded = self._js.eval(
                             f"JSON.stringify(globalThis.__chirp.decode(new Uint8Array({raw_bytes!r}), {proto_top!r}))"
                         )
+                        if _debug_enabled():
+                            logger.info(
+                            "Chirp protobuf raw: message_type=%s hex=%s",
+                            proto_top,
+                            resp.content.hex(),
+                        )
+                        logger.info(
+                            "Chirp protobuf decoded: message_type=%s response_bytes=%d decoded=%s",
+                                proto_top,
+                                len(resp.content),
+                                decoded[:1000],
+                            )
                         return json.loads(decoded)
                     return resp.json()
             except httpx.HTTPError:
