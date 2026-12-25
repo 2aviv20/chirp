@@ -33,6 +33,9 @@ const (
 	// BaseURL is the only host this package contacts.
 	BaseURL = "https://chirp.clerix.io"
 
+	// userAgent names this program honestly. It must not imitate a browser.
+	userAgent = "chirp-api/1.0"
+
 	sessionPath     = "/api/v1/session"
 	maxResponseSize = 1 << 20
 	requestTimeout  = 15 * time.Second
@@ -145,6 +148,8 @@ func (c *Client) do(ctx context.Context, method, path string) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
+	req.Header.Set("User-Agent", userAgent)
+	req.Header.Set("Accept", "application/json")
 	req.Header.Set("x-tester", c.key.Reveal())
 	start := time.Now()
 	resp, err := c.http.Do(req)

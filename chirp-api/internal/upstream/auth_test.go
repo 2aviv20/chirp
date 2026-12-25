@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -25,6 +26,21 @@ func authServer(t *testing.T, key string) (url string, requests *int) {
 		if r.Method != http.MethodPost || r.URL.Path != "/api/v1/session" ||
 			r.ContentLength != 0 || len(r.TransferEncoding) != 0 || len(body) != 0 {
 			t.Errorf("wrong format: %s %s, length %d, encoding %v", r.Method, r.URL.Path, r.ContentLength, r.TransferEncoding)
+		}
+		// Exactly these headers: the client says what it is and nothing more.
+		want := http.Header{
+			"User-Agent":      {"chirp-api/1.0"},
+			"Accept":          {"application/json"},
+			"Accept-Encoding": {"gzip"}, // added by net/http
+			"Content-Length":  {"0"},
+			"X-Tester":        r.Header["X-Tester"], // checked below
+		}
+		if !reflect.DeepEqual(r.Header, want) {
+			var names []string
+			for name := range r.Header {
+				names = append(names, name)
+			}
+			t.Errorf("unexpected headers %v, User-Agent %q, Accept %q", names, r.UserAgent(), r.Header["Accept"])
 		}
 		// The key belongs in x-tester and nowhere else.
 		if strings.Contains(r.RequestURI, key) {

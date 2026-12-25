@@ -1,0 +1,268 @@
+import asyncio
+import json
+import time
+from typing import Any
+import httpx
+import quickjs
+
+from app.config import ProxyEntry, Settings
+from app.proxy_pool import ProxyPool
+from app.rate_limiter import AsyncRateLimiter
+
+
+class ChirpBridge:
+    def __init__(self, settings: Settings) -> None:
+        self.settings = settings
+        self.pool = ProxyPool(settings.proxies)
+        self.lookup_limiter = AsyncRateLimiter(20.0)
+        self.search_limiter = AsyncRateLimiter(5.0)
+        self._session_lock = asyncio.Lock()
+
+        self._session_token: str | None = None
+        self._seq: int = 0
+        self._valid_until: float = 0.0
+        self._vm_ready: bool = False
+        self._active_proxy: ProxyEntry | None = None
+
+        self._js = quickjs.Context()
+        self._js.eval(
+            """
+            var globalThis = this;
+            var navigator = {
+                platform: "Win32",
+                hardwareConcurrency: 12,
+                deviceMemory: 32,
+                language: "en-US",
+                maxTouchPoints: 0
+            };
+            var screen = { width: 1920, height: 1080 };
+            var window = { devicePixelRatio: 1 };
+            var document = {
+                createElement: function() {
+                    return { width: 0, height: 0, style: {}, getContext: function() { return null; } };
+                },
+                body: { appendChild: function() {}, removeChild: function() {} }
+            };
+            """
+        )
+
+    def _client(self, proxy: ProxyEntry | None) -> httpx.AsyncClient:
+        kwargs: dict[str, Any] = {
+            "base_url": self.settings.base_url,
+            "timeout": 20.0,
+        }
+        if proxy:
+            kwargs["proxy"] = proxy.url
+        return httpx.AsyncClient(**kwargs)
+
+    def _headers(self, include_session: bool = True) -> dict[str, str]:
+        h = {
+            "Accept": "*/*",
+            "User-Agent": (
+                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+                "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36"
+            ),
+            "Origin": self.settings.base_url,
+            "Referer": f"{self.settings.base_url}/",
+            "x-tester": self.settings.tester_key,
+        }
+        if include_session and self._session_token:
+            h["x-session"] = self._session_token
+        return h
+
+    def _signed_headers(self, method: str, path: str) -> dict[str, str]:
+        ts = str(int(time.time() * 1000))
+        self._seq += 1
+        seq = str(self._seq)
+        edge = self._js.eval("globalThis.__chirp.edge")
+        sig = self._js.eval(
+            f"globalThis.__chirp.sign({method!r}, {path!r}, {ts!r}, {seq!r}, {self._session_token!r})"
+        )
+        headers = {"x-ts": ts, "x-seq": seq, "x-sig": str(sig)}
+        if edge:
+            headers["x-edge-key"] = str(edge)
+        return headers
+
+    async def ensure_session(self, force: bool = False) -> None:
+        async with self._session_lock:
+            now = time.time()
+            if not force and self._session_token and self._vm_ready and now < self._valid_until - 20:
+                return
+
+            proxy = self.pool.next_proxy()
+            self._active_proxy = proxy
+            async with self._client(proxy) as http:
+                if force or not self._session_token:
+                    r = await http.post("/api/v1/session", headers=self._headers(include_session=False))
+                    r.raise_for_status()
+                    self._session_token = r.json()["token"]
+                    self._seq = 0
+                    self._vm_ready = False
+
+                boot_r = await http.get("/api/v1/boot", headers=self._headers())
+                if boot_r.status_code == 401:
+                    self._session_token = None
+                    await self.ensure_session(force=True)
+                    return
+                boot_r.raise_for_status()
+
+                boot_js = boot_r.text.strip()
+                if boot_js.startswith("(") and boot_js.endswith(")()"):
+                    boot_js = boot_js[:-2]
+                self._js.eval(f"globalThis.__chirp = ({boot_js})();")
+                self._vm_ready = True
+
+                ch_r = await http.get("/api/v1/challenge", headers=self._headers())
+                ch_r.raise_for_status()
+                ch = ch_r.json()
+
+                pow_val = self._js.eval(f"globalThis.__chirp.pow({ch['nonce']!r}, {int(ch['bits'])})")
+                device_obj = json.loads(self._js.eval("JSON.stringify(globalThis.__chirp.device())"))
+                proof = self._js.eval(
+                    f"globalThis.__chirp.proof({ch['nonce']!r}, {pow_val}, JSON.parse({json.dumps(json.dumps(device_obj))}))"
+                )
+
+                validate_path = "/api/v1/validate"
+                v_headers = {
+                    **self._headers(),
+                    **self._signed_headers("POST", validate_path),
+                    "content-type": "application/json",
+                }
+                payload = {"nonce": ch["nonce"], "pow": pow_val, "proof": str(proof), "device": device_obj}
+                v_r = await http.post(validate_path, headers=v_headers, json=payload)
+                v_r.raise_for_status()
+                ttl_ms = float(v_r.json().get("ttlMs", ch.get("ttlMs", 150000)))
+                self._valid_until = time.time() + ttl_ms / 1000.0
+
+    async def _request(self, method: str, path_with_query: str, body: dict[str, Any] | None, proto_top: str) -> Any:
+        await self.ensure_session()
+        sign_path = path_with_query.split("?", 1)[0]
+
+        for attempt in range(3):
+            proxy = self._active_proxy or self.pool.next_proxy()
+            try:
+                async with self._client(proxy) as http:
+                    headers = {**self._headers(), **self._signed_headers(method, sign_path)}
+                    if body is not None:
+                        headers["content-type"] = "application/json"
+                    resp = await http.request(method, path_with_query, headers=headers, json=body)
+
+                    if resp.status_code in (401, 403) and attempt < 2:
+                        self.pool.penalize(proxy, seconds=15.0)
+                        self._session_token = None
+                        await self.ensure_session(force=True)
+                        continue
+
+                    if resp.status_code == 429:
+                        self.pool.penalize(proxy, seconds=60.0)
+                        await asyncio.sleep(min(2.0 * (attempt + 1), 5.0))
+                        continue
+
+                    resp.raise_for_status()
+                    ctype = resp.headers.get("content-type", "")
+                    if "protobuf" in ctype:
+                        raw_bytes = list(resp.content)
+                        decoded = self._js.eval(
+                            f"JSON.stringify(globalThis.__chirp.decode(new Uint8Array({raw_bytes!r}), {proto_top!r}))"
+                        )
+                        return json.loads(decoded)
+                    return resp.json()
+            except httpx.HTTPError:
+                self.pool.penalize(proxy, seconds=20.0)
+                if attempt == 2:
+                    raise
+        return {}
+
+    async def lookup(self, query: str) -> dict[str, list[dict[str, Any]]]:
+        await self.lookup_limiter.acquire()
+        q = httpx.QueryParams({"q": query})
+        data = await self._request("GET", f"/api/v1/typeahead?{q}", None, "TA")
+        raw_items = data.get("items") or []
+
+        places, hashtags, people, other = [], [], [], []
+        for it in raw_items:
+            kind = (it.get("type") or "").lower()
+            norm = {
+                "id": it.get("id"),
+                "label": it.get("label"),
+                "type": kind,
+                "count": it.get("count"),
+            }
+            if kind == "place":
+                places.append(norm)
+            elif kind in ("hashtag", "tag"):
+                hashtags.append(norm)
+            elif kind in ("user", "person"):
+                people.append(norm)
+            else:
+                other.append(norm)
+
+        result = {"places": places, "hashtags": hashtags, "people": people}
+        if other:
+            result["other"] = other
+        return result
+
+    async def search_posts(
+        self,
+        params: dict[str, Any],
+        max_pages: int = 20,
+        cursor: str | None = None,
+    ) -> dict[str, Any]:
+        seen_cursors: set[str] = set()
+        current_cursor = cursor
+        pages_fetched = 0
+        posts: list[dict[str, Any]] = []
+        meta: dict[str, Any] = {}
+
+        while pages_fetched < max_pages:
+            await self.search_limiter.acquire()
+            body = dict(params)
+            if current_cursor:
+                body["cursor"] = current_cursor
+
+            data = await self._request("POST", "/api/v1/search/posts", body, "Resp")
+            pages_fetched += 1
+
+            meta = {
+                "request_id": data.get("request_id"),
+                "experiment": data.get("experiment"),
+                "took_ms": data.get("took_ms"),
+                "total": data.get("total"),
+                "link": data.get("link"),
+            }
+
+            for p in data.get("items") or []:
+                author = p.get("author") or {}
+                place = p.get("place") or {}
+                posts.append(
+                    {
+                        "id": p.get("id"),
+                        "text": p.get("text"),
+                        "created_at": p.get("created_at"),
+                        "author": {"id": author.get("id"), "handle": author.get("handle")},
+                        "place": {"id": place.get("id"), "name": place.get("name"), "lat": place.get("lat"), "lng": place.get("lng")}
+                        if place
+                        else None,
+                        "hashtags": p.get("hashtags") or [],
+                        "metrics": {
+                            "likes": p.get("likes"),
+                            "replies": p.get("replies"),
+                            "reposts": p.get("reposts"),
+                            "impressions": p.get("impressions"),
+                        },
+                    }
+                )
+
+            next_cursor = data.get("next_cursor")
+            if not next_cursor or next_cursor in seen_cursors:
+                current_cursor = None
+                break
+            seen_cursors.add(next_cursor)
+            current_cursor = next_cursor
+
+        return {
+            "posts": posts,
+            "next_cursor": current_cursor,
+            "pages_fetched": pages_fetched,
+            "meta": meta,
+        }

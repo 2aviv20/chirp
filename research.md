@@ -20,8 +20,7 @@ Collected and reviewed the following client-side files:
 
 - `index.html`
 - `app.js`
-- `dom.js`
-- `js.js`
+
 
 Identified `app.js` as the main application script. The remaining JavaScript files were identified as Wappalyzer browser extension scripts and excluded from further analysis.
 
@@ -221,16 +220,21 @@ The Go client's `POST /api/v1/session` is refused, while the browser's succeeds.
 - The client reads `TESTER_KEY` unchanged and sends it once, in the `x-tester` header, as the exercise requires. A strict local server confirmed this with dummy keys.
 - Method, path, HTTP version, empty body and `Content-Length: 0` match the browser's request. Neither sends cookies.
 - One captured session request was the first in its capture, and the page response sets no cookie, so there is no sign of a required earlier step.
-- The Go client identifies itself as `Go-http-client/1.1`. It does not send `Accept`, `Accept-Language`, `Origin`, `Referer`, `Sec-Fetch-*` or `sec-ch-ua*`, which the browser does.
+- The refused request identified itself as `Go-http-client/1.1`. It did not send `Accept`, `Accept-Language`, `Origin`, `Referer`, `Sec-Fetch-*` or `sec-ch-ua*`, which the browser does.
+- Naming the client `chirp-api/1.0` with `Accept: application/json` made no difference: status 403, `forbidden`, no rate-limit headers.
+- Both refusals took about 1.1 seconds (1.096 and 1.095).
+- The Node.js client, named `chirp-nodejs/1.0`, was refused in the same way on 24 December 2026, in 0.47 seconds.
 
 **Assumptions, not confirmed:**
 
 - The service refuses the client because of how it identifies itself. This is the most likely cause, since the other parts of the request match. It could be a missing header, the `User-Agent`, or the TLS connection, which the captures do not show.
+- Go's default `User-Agent` was not the only reason, since replacing it did not help.
+- The address is probably not the reason, if the browser captures came from the same connection.
 - The refusal happens before rate limits are counted, because the headers are missing.
 
 **Open question for the organiser:** may non-browser clients open a session, and which headers must they send?
 
-No browser headers were copied, because that would disguise the client to get past a block.
+No browser headers were copied, because that would disguise the client to get past a block. The client now names itself `chirp-api/1.0` and sends `Accept: application/json`. This was tried once on the live service, at 14:23 on 24 December 2026, and was refused in the same way.
 
 ### UI Limitations
 

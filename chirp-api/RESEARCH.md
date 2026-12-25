@@ -95,7 +95,8 @@ The captures contain live keys and session tokens. Do not publish or commit them
   Method, path, HTTP version and empty body match the browser's request.
 - Limits: the cause is not confirmed. What still differs is how the client
   identifies itself. Details are in `../research.md`.
-- Effect: the live access check currently fails.
+- Effect: the client now names itself `chirp-api/1.0` and accepts JSON. The service
+  refused that too, at 14:23. No further variations were tried.
 
 ### Template
 

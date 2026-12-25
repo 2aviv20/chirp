@@ -4,8 +4,8 @@ A Go REST API for looking up places, hashtags and people, and for searching
 posts. It uses only the standard library.
 
 **Lookups and searches work against a local mock server with made-up data. They do
-not work against the live service:** it currently refuses the live client's first
-request with status 403. See [Limitations](#limitations).
+not work against the live service:** when last tried, it refused the live
+client's first request with status 403. See [Limitations](#limitations).
 
 | Path | Contents |
 | --- | --- |
@@ -53,8 +53,8 @@ Set `TESTER_KEY`, and optionally `CHIRP_PROXY`, as described in the
 [API README](chirp-api/README.md#secrets). Set `CHIRP_PROVIDER` to `upstream`,
 then start the API as above; the mock server is not needed.
 
-It opens one session at startup and stops with an
-error if it is refused, which is currently the case. After that, lookups and searches answer 501
+It opens one session at startup and stops with an error if it is refused, which
+was the case when last tried. After that, lookups and searches answer 501
 `not_supported`.
 
 The key works for 3 hours from its first request.

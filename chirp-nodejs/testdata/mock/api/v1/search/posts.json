@@ -1,0 +1,11 @@
+{
+  "items": [
+    {"id": 107, "text": "Quiet synthetic morning #example", "author": {"id": 5, "handle": "example_user"}, "place": {"id": 1, "name": "Exampleville", "lat": 10.5, "lng": -20.25}, "hashtags": ["example"], "_hashtag_ids": [3], "created_at": 1767225600, "likes": 0, "replies": 0, "reposts": 1, "impressions": 10},
+    {"id": 106, "text": "Synthetic evening post", "author": {"id": 6, "handle": "sample_user"}, "place": {"id": 1, "name": "Exampleville", "lat": 10.5, "lng": -20.25}, "hashtags": [], "_hashtag_ids": [], "created_at": 1767222000, "likes": 1, "replies": 0, "reposts": 1, "impressions": 11},
+    {"id": 105, "text": "Morning walk, very QUIET #example #sample", "author": {"id": 5, "handle": "example_user"}, "place": {"id": 1, "name": "Exampleville", "lat": 10.5, "lng": -20.25}, "hashtags": ["example", "sample"], "_hashtag_ids": [3, 4], "created_at": 1767218400, "likes": 2, "replies": 0, "reposts": 1, "impressions": 12},
+    {"id": 104, "text": "A post by the bay שלום", "author": {"id": 6, "handle": "sample_user"}, "place": {"id": 2, "name": "Sample Bay שלום", "lat": -1.5, "lng": 3}, "hashtags": [], "_hashtag_ids": [], "created_at": 1767214800, "likes": 3, "replies": 0, "reposts": 1, "impressions": 13},
+    {"id": 103, "text": "Loud synthetic morning", "author": {"id": 5, "handle": "example_user"}, "place": {"id": 1, "name": "Exampleville", "lat": 10.5, "lng": -20.25}, "hashtags": [], "_hashtag_ids": [], "created_at": 1767211200, "likes": 4, "replies": 0, "reposts": 1, "impressions": 14},
+    {"id": 102, "text": "Post without a place #example", "author": {"id": 6, "handle": "sample_user"}, "hashtags": ["example"], "_hashtag_ids": [3], "created_at": 1767207600, "likes": 5, "replies": 0, "impressions": 15},
+    {"id": 101, "text": "The oldest synthetic post", "author": {"id": 5, "handle": "example_user"}, "place": {"id": 1, "name": "Exampleville", "lat": 10.5, "lng": -20.25}, "hashtags": [], "_hashtag_ids": [], "created_at": 1767204000, "likes": 6, "replies": 0, "reposts": 1, "impressions": 16}
+  ]
+}

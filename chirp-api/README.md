@@ -46,7 +46,7 @@ the network and the key. It exits if that fails. Lookups and searches then answe
 501 `not_supported` without sending anything; [RESEARCH.md](RESEARCH.md) explains
 what is missing.
 
-It contacts only `https://chirp.clerix.io`, follows no redirects and never
+It identifies itself as `chirp-api/1.0` and accepts JSON. It contacts only `https://chirp.clerix.io`, follows no redirects and never
 retries. When a response says that a limit is used up, or is a 429, it sends
 nothing until the advertised reset.
 
