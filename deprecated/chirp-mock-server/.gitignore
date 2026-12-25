@@ -1,9 +1,0 @@
-/bin/
-*.exe
-*.test
-*.out
-*.prof
-.env
-
-# Captured traffic contains live keys and session tokens. Never commit it.
-*.har
