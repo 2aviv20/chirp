@@ -2,14 +2,16 @@
 
 **Status.** The recorded demo works for the saved queries. Live Python
 lookups and searches have returned blank records. The cause remains open.
-See [research](RESEARCH.md) and [test results](TEST_RESULTS.md).
+See the [research report](research.md) for the investigation and
+[test results](docs/TEST_RESULTS.md) for the evidence behind each finding.
 
 ## Quick start
 
-Run these commands in the `chirp-python-api` directory with Python 3.10
-(the version used for the checks below) and the project environment active.
+Start at the repository root with your Python environment active. The checks
+below used Python 3.10. Run subsequent commands from `chirp-python-api`.
 
 ```bash
+cd chirp-python-api
 python -m pip install -r requirements.txt
 python -m uvicorn app.demo:app --host 127.0.0.1 --port 8006
 ```
@@ -79,7 +81,8 @@ cause remains unresolved.
 
 Three recorded pages demonstrate cursor handling. Full pagination, coverage
 of every filter and sustained rates of 20 lookups/s and 5 searches/s remain
-unverified. The quota estimates in [RESEARCH.md](RESEARCH.md) are conditional.
+unverified. The [research report](research.md)
+discusses the limits advertised in the browser captures.
 
 ## Tests
 ```bash

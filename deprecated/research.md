@@ -1,309 +1,216 @@
-## Research Progress
-
-### 1. Environment Setup
+# Chirp — Security Research Write-up
 
-- Set up Chrome DevTools and Burp Suite for HTTP traffic inspection.
-- Selected Go as the primary implementation language.
-- Created a local mock server for development and testing independently of the live environment.
+## 1. Executive summary
 
-### 2. Initial Network Analysis
+The objective of this exercise was to investigate an undocumented web application and build an API that exposes its lookup and post-search functionality in a consistent JSON format.
 
-- Recorded network traffic using Chrome DevTools and exported HAR files.
-- Investigated the application's behavior with and without the tester key.
-- Observed successful HTTP responses containing binary data rather than JSON.
-- Identified Base64 encoding in the captured response data.
-- Converted the encoded data into hexadecimal representation and identified readable strings within the binary payload.
+I approached the task by first exploring the application manually, collecting network evidence for individual search scenarios, and correlating that evidence with the frontend JavaScript. I then investigated the binary response format and evaluated different implementation approaches.
 
-### 3. Client-Side Static Analysis
+The main research finding was that the application uses a dynamically supplied JavaScript runtime associated with its communication protocol and response decoding. My initial assumption that a fixed Protobuf schema would be sufficient did not hold across the captured responses.
 
-Collected and reviewed the following client-side files:
+The browser research established successful lookup and search behavior, including pagination. Standalone Go and Node.js clients encountered HTTP 403 during session initialization. Local implementation tests were reported as passing, but standalone live connectivity and the required live throughput remain unverified. The Python implementation described in the earlier notes also requires a live acceptance test.
 
-- `index.html`
-- `app.js`
+## 2. Scope and requirements
 
+The supplied tester guide defines the following requirements:
 
-Identified `app.js` as the main application script. The remaining JavaScript files were identified as Wappalyzer browser extension scripts and excluded from further analysis.
+- Return matching places, hashtags and people, including their IDs.
+- Support 20 lookups per second.
+- Search posts using supported identifiers and filters.
+- Support 5 searches per second and pagination as far as the platform permits.
+- Return a clean and consistent JSON representation.
+- Submit source code, run instructions and research notes, including unsuccessful approaches.
 
-### 4. Key Findings
+The exercise permits normal HTTPS requests and the provided proxy pool. The tester key is time-limited to three hours from its first request. Credentials are excluded from this document and must not be committed to the repository.
 
-Static analysis of the application revealed several mechanisms:
+## 3. Research methodology
 
-- Session management
-- Dynamically loaded JavaScript
-- Proof of Work (PoW)
-- Device validation
-- Request signing
-- Protocol Buffers serialization
-- Rate limiting
-- Cursor-based pagination
+The investigation followed an iterative process:
 
-The use of Protocol Buffers was confirmed by the client-side response handling logic.
+```text
+Application exploration
+        ↓
+Isolated network captures
+        ↓
+Network and static source analysis
+        ↓
+Binary response investigation
+        ↓
+Hypothesis testing and revision
+        ↓
+Implementation and validation
+```
 
-### 5. Dead Ends and Observations
+I used the observed application behavior to establish hypotheses, then compared them against captured traffic and source code. Where a hypothesis failed, I revised it rather than treating a partially successful experiment as a general solution.
 
-- Initial attempts to access the application resulted in a blank interface despite successful HTTP responses.
-- No JavaScript errors were reported in the browser console.
-- Standard JSON inspection was insufficient because the application uses binary responses.
-- Wappalyzer scripts were unrelated to the application logic.
+The principal tools were Chrome DevTools (Network and Sources), HAR exports, Python, and `blackboxprotobuf`. I also explored Go, Node.js and Python implementation approaches. Local tests were used to separate software behavior from remote-service availability.
 
-### Current Status
+## 4. Initial application exploration
 
-#### Research
+Before implementing a client, I opened the feed with the provided tester key and explored the available search functionality manually.
 
-- [x] Development environment setup
-- [x] Local mock server
-- [x] Initial HTTP traffic capture
-- [x] Binary response identification
-- [x] Initial JavaScript static analysis
-- [x] Protocol Buffers identification
-- [x] Place lookup verification
-- [x] Place search verification
-- [x] Hashtag lookup verification
-- [x] Hashtag search verification
-- [x] People lookup verification
-- [x] Free-text search verification
-- [x] Cursor-based pagination verification
-- [x] Username search investigation — zero results
-- [ ] Author ID filtering verification
-- [ ] Complete response schema verification
-- [ ] Additional search filter verification
-- [ ] Maximum pagination depth verification
+My goal was to understand what the application exposed to a normal user, which entities could be looked up, what information appeared in results, and how additional results were loaded.
 
-#### Implementation
+The visible search scenarios included:
 
-Completed items work against the local mock server only.
-
-- [x] Go data models
-- [x] Provider interface
-- [x] Lookup service
-- [x] Search service
-- [x] Pagination implementation
-- [x] Consistent JSON responses
-- [x] Error handling
-- [x] Unit tests
-- [x] Integration tests
-- [x] Performance and throughput testing
-
-### Pagination Analysis
-
-- Confirmed cursor-based pagination through browser network inspection.
-- The initial search request contains the selected search filter.
-- Subsequent requests include an additional cursor parameter.
-- The client maintains pagination state using the `next_cursor` response field.
-- The cursor appears to be Base64-encoded.
-- Cursor validity, expiration, and maximum pagination depth remain unverified.
-- Every decoded page that had results held 20 posts, newest first.
-- `total` is present on every decoded page and stays the same between pages.
-- `next_cursor` is absent when a search has no results. The last page of a longer result was not captured.
-- Each Load More request repeats the original filter and adds the cursor.
-
-Further inspection confirmed that the pagination cursor contains a Base64-encoded JSON object with four fields: `q`, `o`, `s`, and `t`.
-
-In three captured Load More requests, `o` was 20 for the second page and 40 for the third, which is consistent with a result offset. The meaning of `q`, `s`, and `t` is unknown.
-
-The exact semantics and validation requirements of these fields remain unverified. The application will treat pagination cursors as opaque strings, preserving their original representation.
-
-### People Lookup and Search
-
-- Successfully identified an existing user through the autocomplete functionality.
-- Confirmed that the user had published a post containing the `#sunrise` hashtag.
-- Selecting the user returned no search results.
-- Static analysis revealed that selecting a user triggers a text-based search rather than an explicit author-ID filter.
-- Author-based filtering remains unverified.
-
-### Free Text Search Analysis
-
-Tested the search query `smooth early moment` and received 20 posts.
-
-All returned posts contained the three search terms, regardless of their order or position within the text.
-
-The observed behavior suggests:
-
-- AND-based keyword matching.
-- Order-independent matching.
-- No exact phrase requirement.
-- Reverse chronological result ordering.
-- An observed page size of 20 posts.
-
-These findings are based on the observed test results and have not been exhaustively verified.
-
-### Username Search Analysis
-
-Tested searching for usernames belonging to authors of existing posts.
-
-**Observations:**
-
-- People lookup successfully returns matching users through autocomplete.
-- Selecting a user from the autocomplete suggestions returned zero posts.
-- Searching directly for a known username also returned zero posts.
-- The frontend treats user selection as a free-text search rather than an explicit author ID filter.
-
-**Conclusion:**
-
-People lookup is verified. However, searching posts by username was unsuccessful.
-
-Author ID filtering remains unverified. The observed behavior does not establish whether the backend supports this functionality.
-
-**Captured evidence:**
-
-- `network_har/chirp.clerix.io_main_search_user_name.har`
-
-**Status:**
-
-- People Lookup: Verified
-- Username Search: Tested — zero results
-- Author ID Search: Unverified
-
-
-### Place Lookup and Search
-
-Investigated place lookup and search using the application's autocomplete functionality.
-
-Tested multiple locations, including:
-
-- Athens
-- Amsterdam
-- New York
-- Berlin
-- Istanbul
-
-Successfully retrieved matching places through autocomplete and displayed posts associated with selected locations.
-
-Pagination was also tested using location-based searches.
-
-In the captures for Athens, Amsterdam, Berlin and New York, the `count` shown for the place in autocomplete equals the `total` returned by its search. This was not checked for hashtags or people.
-
-**Status:** Verified through browser interaction.
-
-### Hashtag Lookup and Search
-
-Tested hashtag lookup using `#sunrise`.
-
-The autocomplete functionality successfully identified the hashtag, and selecting it returned associated posts.
-
-**Status:** Verified through browser interaction.
-
-### Response Schema Analysis
-
-Obtained by reading the decoder in the captured `/api/v1/boot` scripts and decoding captured responses offline.
-
-- The boot script contains the Protocol Buffers schema, including all field names.
-- Field numbers and the `created_at` time offset differ in all 6 captured boot scripts. A fixed `.proto` file would therefore not work.
-- Autocomplete items have `id`, `label`, `type` and `count`. The types are `place`, `hashtag` and `user`.
-- Search responses have `items`, `next_cursor` and `total`, plus fields that look internal (`took_ms`, `request_id`, `experiment`, `link`).
-- Posts have `id`, `text`, `author` (`id`, `handle`), `place` (`id`, `name`, `lat`, `lng`), `hashtags`, `created_at`, `likes`, `replies`, `reposts` and `impressions`, plus fields that look internal (`ab`, `rank`, `shard`, `trace`, `ui`).
-- Post `hashtags` are names without the leading `#`, while autocomplete labels include it.
-- Autocomplete IDs are integers for every type, including people. This held for all 84 captured items, 15 of them people. The schema gives `id` a type code of its own (`a`) rather than the integer code (`i`), so another type cannot be ruled out.
-- Autocomplete returned at most 8 items. Every decoded match was a prefix match, ignoring the leading `#` or `@`.
-- The local mock server differs on purpose: it matches anywhere in the label. For example, `ville` finds `Exampleville` in the mock, but no captured live lookup shows a match like that. Results that depend on it must not be expected from the live service.
-
-**Limits:** Only captures that include their own boot script, or share one, could be decoded. The `#sunrise` and free-text captures could not.
-
-### Integration Status
-
-The exercise guide permits normal HTTPS requests to the service and use of the supplied proxies. The key works for 3 hours from its first request.
-
-- The Go client requests a session with the tester key, handles HTTP errors and stops when an advertised limit is used up. This works against local servers.
-- The live service refuses that request; see Session Failure Investigation.
-- Live lookups and searches are not supported. They require passing the device check and signing requests.
-- Goja, a JavaScript engine for Go, was tested with invented scripts. The language features work, but it has no browser objects, so the device check would need invented device details. This was treated as a dead end.
-
-### Session Failure Investigation
-
-The Go client's `POST /api/v1/session` is refused, while the browser's succeeds. The comparison was made offline, from the captures and a local test server.
-
-**Confirmed:**
-
-- The service answered the Go client with status 403 and `{"error":"forbidden"}`, without rate-limit headers and without a proxy.
-- Both captured browser requests got status 201 with rate-limit headers.
-- The key in the terminal has 24 characters and matches the captured key.
-- The client reads `TESTER_KEY` unchanged and sends it once, in the `x-tester` header, as the exercise requires. A strict local server confirmed this with dummy keys.
-- Method, path, HTTP version, empty body and `Content-Length: 0` match the browser's request. Neither sends cookies.
-- One captured session request was the first in its capture, and the page response sets no cookie, so there is no sign of a required earlier step.
-- The refused request identified itself as `Go-http-client/1.1`. It did not send `Accept`, `Accept-Language`, `Origin`, `Referer`, `Sec-Fetch-*` or `sec-ch-ua*`, which the browser does.
-- Naming the client `chirp-api/1.0` with `Accept: application/json` made no difference: status 403, `forbidden`, no rate-limit headers.
-- Both refusals took about 1.1 seconds (1.096 and 1.095).
-- The Node.js client, named `chirp-nodejs/1.0`, was refused in the same way on 24 December 2026, in 0.47 seconds.
-
-**Assumptions, not confirmed:**
-
-- The service refuses the client because of how it identifies itself. This is the most likely cause, since the other parts of the request match. It could be a missing header, the `User-Agent`, or the TLS connection, which the captures do not show.
-- Go's default `User-Agent` was not the only reason, since replacing it did not help.
-- The address is probably not the reason, if the browser captures came from the same connection.
-- The refusal happens before rate limits are counted, because the headers are missing.
-
-**Open question for the organiser:** may non-browser clients open a session, and which headers must they send?
-
-No browser headers were copied, because that would disguise the client to get past a block. The client now names itself `chirp-api/1.0` and sends `Accept: application/json`. This was tried once on the live service, at 14:23 on 24 December 2026, and was refused in the same way.
-
-### UI Limitations
-
-The visible application interface provides:
-
-- Autocomplete for places, hashtags, and people.
-- Place-based search.
-- Hashtag-based search.
+- Geographic places, including Amsterdam, Berlin, Athens and New York.
+- Hashtags, including `#sunrise`.
+- People and usernames.
 - Free-text search.
-- Pagination through the Load More button.
+- Loading additional pages of results.
 
-No explicit author ID filter or additional search filter controls were identified in the visible interface.
+This established a functional baseline against which the later source-code and network observations could be compared.
 
-Post interaction indicators, including likes, replies, and reposts, appear to be display-only elements.
+## 5. Network traffic collection
 
-### Performance Requirements
+For each search scenario, I cleared the Network log in Chrome DevTools, performed the relevant interaction, and exported the traffic into a separate HAR file.
 
-The exercise specifies the following throughput requirements:
+This kept the experiments isolated and allowed me to revisit the request and response evidence without repeating every interaction during the limited testing window.
 
-- Lookup: 20 requests per second.
-- Search: 5 requests per second.
+The following captures are representative of the investigation:
 
-Both were met locally on 24 December 2026, with the two workloads running at the same time for 30 seconds against the mock server and synthetic fixtures:
+| Capture scenario | Purpose |
+| --- | --- |
+| Amsterdam and Berlin | Observe place lookup and search behavior |
+| Athens | Compare additional place-search captures |
+| `#sunrise` | Observe hashtag search |
+| Username search | Investigate people lookup and search behavior |
+| Free-text search | Observe text-based search |
+| New York, Load More twice | Examine pagination behavior |
 
-| Workload | Target | Achieved | Successful | Failed | p50 | p95 | p99 |
-|---|---|---|---|---|---|---|---|
-| Lookup | 20/s | 20.00/s | 600 | 0 | 0.52 ms | 0.79 ms | 1.77 ms |
-| Search | 5/s | 5.00/s | 150 | 0 | 0.52 ms | 0.72 ms | 1.45 ms |
+The retained Amsterdam and Berlin HAR files contain successful HTTP 201 and HTTP 200 API responses. The New York capture contains three successful binary POST responses, consistent with the initial search and two additional pages.
 
-Every response was checked for valid JSON and the expected results. The clock on the test machine advances in steps of about 0.5 ms, so the latencies are approximate.
+The captures contain sensitive session and authentication material and are retained privately rather than included as raw files in the public submission.
 
-These figures cover only the Go API and the mock server. They say nothing about the live service, whose latency and rate limits have not been tested.
+## 6. Network and frontend analysis
 
-### Rate Limit Analysis
+After establishing the browser baseline, I examined the network request flow and the frontend files `app.js` and `index.html`.
 
-Read from the `ratelimit-*` headers in the captured responses.
+I focused on the responsibilities of the client code: tester-key handling, session state, application initialization, validation, communication, response processing, rendering and pagination.
 
-| Requests | Advertised limit | Scope | Reset |
-|---|---|---|---|
-| Autocomplete | 90 | `ip` | 60 |
-| Post search | 10 | `ip-device` | 60 |
-| Boot, challenge and validate | 10 | `ip-device` or `client` | 60 |
+The frontend was particularly useful for distinguishing what the browser actually does from what could only be inferred from the visible interface.
 
-- The post search counter dropped by one per request. Boot, challenge and validate requests lowered the same counter.
-- The autocomplete counter did not drop on every request, so how it counts is unclear.
-- Counters had recovered in captures taken more than a minute apart, which fits a reset of 60 seconds.
-- No 429 response was captured, so enforcement was not observed. `app.js` does handle 429.
-- The exercise targets equal 1,200 lookups and 300 searches per minute, about 13 and 30 times the advertised limits. The exercise supplies a pool of ten proxies. Even all ten and a direct connection, each within its advertised limit, would allow about 16.5 lookups and 1.8 searches per second.
+### 6.1 Application architecture
 
-Verified findings, assumptions and open questions are listed separately in `chirp-api/RESEARCH.md`.
+The investigation identified distinct responsibilities in the client:
 
-### Captured Research Evidence
+| Component | Observed responsibility |
+| --- | --- |
+| Request layer | HTTP communication and application headers |
+| Session management | Initialization and validity tracking |
+| Runtime initialization | Loading dynamically supplied JavaScript |
+| Validation | Client-side challenge processing |
+| Response processing | JSON and binary response handling |
+| Search interface | Query selection, rendering and pagination |
 
-All captured HAR files are stored in the `network_har/` directory.
+This architecture explained why a conventional JSON REST wrapper alone was not an adequate model of the application.
 
-| Capture | Research purpose |
-|---|---|
-| `chirp.clerix.io_main_page_no_api_ky.har` | Initial access without tester key |
-| `chirp.clerix.io_main_page_with_api_ky.har` | Initial access with tester key |
-| `chirp.clerix.io_main_search_athen.har` | Athens search |
-| `chirp.clerix.io_main_search_athen_load_more.har` | Athens pagination |
-| `chirp.clerix.io_main_search_amsterdam.har` | Amsterdam search |
-| `chirp.clerix.io_main_search_new_york.har` | New York search |
-| `chirp.clerix.io_main_search_new_york_2_times_load_more.har` | Repeated pagination |
-| `chirp.clerix.io_main_search_b.har` | Partial search input |
-| `chirp.clerix.io_main_search_berlin.har` | Berlin search |
-| `chirp.clerix.io_main_search_#sunrise.har` | Hashtag search |
-| `chirp.clerix.io_main_search_#sunrise_search_username_posted_surise.har` | User lookup and search |
-| `chirp.clerix.io_main_search_free_text_seach_smooth early moment.har` | Free-text search |
-| `chirp.clerix.io_main_search_user_name.har` | Username search |
+### 6.2 Search semantics
 
-Capture descriptions are based on filenames and recorded browser observations.
+The frontend distinguishes place and hashtag selections from free-text searches. People can be returned by the lookup functionality, but the inspected user-selection code uses a text search rather than establishing an independently verified author-ID search.
+
+This is an important distinction: the presence of a person ID in a lookup response does not by itself prove that the search endpoint supports filtering by that ID.
+
+### 6.3 Pagination
+
+The browser retains pagination state and uses the continuation value returned by the application when loading more results.
+
+The New York capture includes an initial search and two additional successful binary POST responses. This demonstrates observed browser pagination, not exhaustive traversal of all possible result sets.
+
+## 7. Binary response investigation
+
+### Initial observation
+
+The network captures showed that lookup and search responses were returned with the content type `application/x-protobuf`, rather than ordinary JSON. The HAR representation of these responses required Base64 decoding before binary inspection.
+
+### Initial hypothesis
+
+I initially investigated whether the responses could be interpreted using a fixed Protobuf schema inferred from captured messages.
+
+### Experiment
+
+I used Python and `blackboxprotobuf` to inspect the binary payloads without an existing schema. This provided partial visibility into the message contents and inferred field types.
+
+I compared the resulting structures across different captures instead of assuming that the first successful interpretation would generalize.
+
+### Result and revised hypothesis
+
+The initial approach revealed recognizable application data, but field mappings were not consistent across the samples examined. A mapping inferred from one capture was therefore not sufficient evidence of a stable schema.
+
+I rejected the fixed-schema assumption and returned to the frontend analysis to investigate how the browser interpreted those same responses.
+
+### Main finding
+
+The frontend associates response decoding with dynamically loaded JavaScript. The earlier research notes also record differences in field mappings between captured runtime versions.
+
+This explained why the initial schema-inference approach was limited and why the response format could not be treated as a conventional static Protobuf contract.
+
+The finding is based on offline analysis of captured material and frontend source. It should not be interpreted as proof of successful standalone live protocol compatibility.
+
+## 8. Standalone client experiments and dead ends
+
+The following experiments were useful for distinguishing confirmed behavior from unresolved hypotheses. The standalone-client results are based on the recorded development-session outputs; the browser baseline is supported by retained HAR evidence.
+
+| Experiment | Result | Conclusion |
+| --- | --- | --- |
+| Schema-less Protobuf decoding | Partial interpretation | Useful for exploration, insufficient to establish stable field semantics |
+| Fixed Protobuf field mappings | Inconsistent across captures | Rejected the fixed-schema assumption |
+| Go HTTP client | HTTP 403 | Standalone live session initialization not established |
+| Go with modified User-Agent | HTTP 403 | The tested User-Agent change alone did not resolve the refusal |
+| Node.js HTTP client | HTTP 403 | Changing the client runtime alone did not resolve the refusal |
+| Node.js through one supplied proxy | HTTP 403 | The tested proxy did not resolve the refusal |
+| Mock-server development | Local test infrastructure | Useful for isolated testing, but not evidence of remote compatibility |
+
+The proxy experiment was limited to one supplied proxy; it does not establish the behavior of the entire pool.
+
+The contrast between the successful browser captures and the standalone-client refusals establishes a difference in observed behavior. It does not establish which server-side mechanism caused that difference. No specific TLS, HTTP or browser fingerprinting mechanism has been confirmed as the cause.
+
+### Time management
+
+I initially developed a mock server to support isolated integration testing. Given the three-hour testing window, I deprioritized additional mock development in favor of investigating the actual application and the unresolved live-access issue.
+
+In hindsight, establishing standalone live connectivity earlier would have reduced the risk of investing implementation time before resolving the principal integration dependency.
+
+## 9. Implementation and testing
+
+The implementation work was organized around separating the public API, input validation, lookup and search handling, pagination, response normalization, transport and tests.
+
+The earlier Python notes describe an asynchronous HTTP client, shared session state, rate-limiting components and normalized JSON output. Earlier Go and Node.js iterations also explored the API architecture and local integration testing. These are implementation descriptions, not a claim that every version is complete or that the final repository has been independently verified.
+
+Local tests are valuable for checking input handling, pagination, response organization and failure handling without requiring a live service. They do not prove remote protocol compatibility.
+
+The target request rates of 20 lookups and 5 searches per second are requirements, not measured live results. Request scheduling and successful local tests alone do not establish sustained successful throughput against the actual service.
+
+## 10. Requirement coverage
+
+| Requirement | Evidence / current status |
+| --- | --- |
+| Place lookup and IDs | Observed in browser research and documented in captured-response analysis |
+| Hashtag lookup and IDs | Observed in browser research |
+| People lookup and IDs | Observed in browser research |
+| Search by place ID | Observed in browser research |
+| Search by hashtag ID | Observed in browser research |
+| Search by person ID | Not independently verified |
+| Free-text search | Observed in browser research |
+| All supported filters | Exhaustive coverage not verified |
+| Pagination | Initial page and two additional pages observed in browser |
+| Consistent JSON | Local implementation and offline validation reported |
+| 20 successful lookups/sec | Live throughput not verified |
+| 5 successful searches/sec | Live throughput not verified |
+| Standalone live integration | Go and Node.js session initialization refused with HTTP 403; Python live acceptance pending |
+
+## 11. Live validation status
+
+A renewed tester key is required for the next live validation session. Until that validation is performed, the current status remains partial.
+
+The final submission should record the actual tested implementation version, the date of the test, whether live lookup and search succeeded, the verified filter and pagination coverage, and measured successful throughput. Any failures or limitations should remain visible in the report.
+
+No unperformed live validation is represented as a successful result in this document.
+
+## 12. Conclusion
+
+The investigation established the application's main client-side architecture, the relationship between browser interactions and network traffic, the binary response format, and the limitations of a fixed-schema interpretation.
+
+The most significant methodological lesson was the value of combining independent evidence sources: UI behavior, isolated network captures, static source analysis and binary inspection. Revisiting the source after the initial Protobuf hypothesis failed was central to understanding the application.
+
+The main unresolved issue is standalone live compatibility. The research findings and local implementation work provide a foundation, but the exercise cannot be considered fully completed until live functionality and performance have been verified.

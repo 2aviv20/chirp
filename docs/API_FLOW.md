@@ -1,6 +1,6 @@
 # Chirp API Flow
 
-This document summarizes the application protocol observed during browser-based research. It complements [RESEARCH.md](../RESEARCH.md), which describes the methodology, experiments, and limitations.
+This document summarizes the application protocol observed during browser-based research. It complements [research.md](../research.md), which describes the methodology, experiments, and limitations.
 
 ## 1. Protocol overview
 
@@ -41,7 +41,7 @@ The following routes were identified in `app.js` and observed in browser traffic
 - **`/api/v1/challenge`**: supplies data associated with client verification. Its lifetime is distinct from the session lifetime.
 - **`/api/v1/validate`**: returns the validation outcome and associated lifetime metadata.
 
-These roles are supported by frontend source analysis and browser captures. The standalone client's ability to complete initialization has not been established.
+These roles are supported by frontend source analysis and browser captures. Python logs show successful initialization and validation followed by blank records.
 
 ### Application data endpoints
 
@@ -123,7 +123,7 @@ The available observations establish cursor-based pagination, but do not establi
 | Changing binary field mappings | Comparison of captured runtime scripts | Observed |
 | Cursor-based pagination | Frontend source and browser observations | Observed |
 | Search by person ID | Not established by frontend analysis | Unverified |
-| Standalone live connectivity | Previous client experiments returned HTTP 403 | Unverified |
+| Live Python data retrieval | Validation succeeded, but the tested lookups and search returned blank records | Failed in the logged runs |
 | Required live throughput | No successful live benchmark available | Unverified |
 
 The evidence sources are the captured browser traffic and the application's `app.js` and `index.html` files. Credentials, session tokens, and challenge values are intentionally omitted.
@@ -132,4 +132,4 @@ The evidence sources are the captured browser traffic and the application's `app
 
 The local API separates lookup, search, pagination, response normalization, and error handling. Local tests can validate those components independently of the remote service, but do not demonstrate remote compatibility or sustained live throughput.
 
-See [RESEARCH.md](../RESEARCH.md) for the research chronology, failed experiments, and current validation status.
+See [research.md](../research.md) for the research chronology, failed experiments, and current validation status.

@@ -2,7 +2,7 @@
 
 ## 1. Overview
 
-This document describes the original Chirp frontend JavaScript and the findings obtained through static analysis. It complements [Research Notes](../RESEARCH.md), which describes the investigation, and [API Flow](API_FLOW.md), which describes the observed protocol.
+This document describes the original Chirp frontend JavaScript and the findings obtained through static analysis. It complements [Research Notes](../research.md), which describes the investigation, and [API Flow](API_FLOW.md), which describes the observed protocol.
 
 The source is compact JavaScript: several statements and branches are frequently written on a single line. Selected excerpts below have been reformatted for readability. Where an excerpt is partial, this is explicitly stated. Line references refer to the original compact source, not the reformatted excerpts.
 
@@ -120,7 +120,7 @@ if (r.status === 429) throw new Error('slow down');
 
 The function examines the response content type to distinguish binary Protobuf responses from JSON. Binary response interpretation depends on the dynamically loaded runtime. This observation explains why treating every response as JSON was an unsuitable assumption during the investigation.
 
-**Research limitation:** Successful parsing in the browser does not demonstrate successful standalone access. The reason for the HTTP 403 responses observed in earlier standalone experiments remains unverified.
+**Research limitation:** Successful parsing in the browser does not demonstrate successful standalone access. The live Python responses contained blank fields before decoding. Static analysis does not explain that difference.
 
 ## 7. Output escaping — `esc()`
 
@@ -238,4 +238,4 @@ $('more').onclick = () => search(st.params, true);
 
 Static analysis established the frontend's architecture, state model, response processing, search semantics and pagination behavior. The most consequential observation was that the static application delegates part of its behavior to a runtime-loaded component. This finding helped explain why a static interpretation of the captured binary messages was incomplete.
 
-This document records source-derived findings rather than claiming live compatibility of the independent implementation. The browser behavior, offline test results and unresolved standalone access issue are distinguished in [RESEARCH.md](../RESEARCH.md).
+This document records source-derived findings rather than claiming live compatibility of the independent implementation. The browser behavior, offline test results and unresolved standalone access issue are distinguished in [research.md](../research.md).
