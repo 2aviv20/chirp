@@ -1,6 +1,8 @@
 from typing import Any
+import httpx
 from fastapi import FastAPI
 from pydantic import BaseModel, Field
+from fastapi.responses import JSONResponse
 
 from app.config import load_settings
 from app.chirp_client import ChirpBridge
@@ -8,6 +10,28 @@ from app.chirp_client import ChirpBridge
 settings = load_settings()
 bridge = ChirpBridge(settings)
 app = FastAPI(title="Chirp API Wrapper", version="0.1.0")
+
+
+@app.exception_handler(httpx.HTTPStatusError)
+async def upstream_status_error(_, exc: httpx.HTTPStatusError):
+    upstream_status = exc.response.status_code
+    status = 429 if upstream_status == 429 else 502
+    return JSONResponse(
+        status_code=status,
+        content={
+            "error": "upstream_http_error",
+            "upstream_status": upstream_status,
+            "message": "The remote Chirp service rejected or failed the request.",
+        },
+    )
+
+
+@app.exception_handler(httpx.HTTPError)
+async def upstream_transport_error(_, exc: httpx.HTTPError):
+    return JSONResponse(
+        status_code=502,
+        content={"error": "upstream_transport_error", "message": str(exc)},
+    )
 
 
 class SearchRequest(BaseModel):

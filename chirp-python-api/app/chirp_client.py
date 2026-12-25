@@ -63,7 +63,7 @@ class ChirpBridge:
                 "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36"
             ),
             "Origin": self.settings.base_url,
-            "Referer": f"{self.settings.base_url}/",
+            "Referer": f"{self.settings.base_url}/?t={self.settings.tester_key}",
             "x-tester": self.settings.tester_key,
         }
         if include_session and self._session_token:
@@ -85,61 +85,75 @@ class ChirpBridge:
 
     async def ensure_session(self, force: bool = False) -> None:
         async with self._session_lock:
-            now = time.time()
-            if not force and self._session_token and self._vm_ready and now < self._valid_until - 20:
-                return
-
-            proxy = self.pool.next_proxy()
-            self._active_proxy = proxy
-            async with self._client(proxy) as http:
-                if force or not self._session_token:
-                    r = await http.post("/api/v1/session", headers=self._headers(include_session=False))
-                    r.raise_for_status()
-                    self._session_token = r.json()["token"]
-                    self._seq = 0
-                    self._vm_ready = False
-
-                boot_r = await http.get("/api/v1/boot", headers=self._headers())
-                if boot_r.status_code == 401:
-                    self._session_token = None
-                    await self.ensure_session(force=True)
+            reauthenticate = force
+            for _ in range(2):
+                now = time.time()
+                if (
+                    not reauthenticate
+                    and self._session_token
+                    and self._vm_ready
+                    and now < self._valid_until - 20
+                ):
                     return
-                boot_r.raise_for_status()
 
-                boot_js = boot_r.text.strip()
-                if boot_js.startswith("(") and boot_js.endswith(")()"):
-                    boot_js = boot_js[:-2]
-                self._js.eval(f"globalThis.__chirp = ({boot_js})();")
-                self._vm_ready = True
+                proxy = self.pool.next_proxy()
+                self._active_proxy = proxy
+                async with self._client(proxy) as http:
+                    if reauthenticate or not self._session_token:
+                        r = await http.post("/api/v1/session", headers=self._headers(include_session=False))
+                        r.raise_for_status()
+                        self._session_token = r.json()["token"]
+                        self._seq = 0
+                        self._vm_ready = False
+                        reauthenticate = False
 
-                ch_r = await http.get("/api/v1/challenge", headers=self._headers())
-                ch_r.raise_for_status()
-                ch = ch_r.json()
+                    boot_r = await http.get("/api/v1/boot", headers=self._headers())
+                    if boot_r.status_code == 401:
+                        self._session_token = None
+                        self._vm_ready = False
+                        reauthenticate = True
+                        continue
+                    boot_r.raise_for_status()
 
-                pow_val = self._js.eval(f"globalThis.__chirp.pow({ch['nonce']!r}, {int(ch['bits'])})")
-                device_obj = json.loads(self._js.eval("JSON.stringify(globalThis.__chirp.device())"))
-                proof = self._js.eval(
-                    f"globalThis.__chirp.proof({ch['nonce']!r}, {pow_val}, JSON.parse({json.dumps(json.dumps(device_obj))}))"
-                )
+                    boot_js = boot_r.text.strip()
+                    if boot_js.startswith("(") and boot_js.endswith(")()"):
+                        boot_js = boot_js[:-2]
+                    self._js.eval(f"globalThis.__chirp = ({boot_js})();")
+                    self._vm_ready = True
 
-                validate_path = "/api/v1/validate"
-                v_headers = {
-                    **self._headers(),
-                    **self._signed_headers("POST", validate_path),
-                    "content-type": "application/json",
-                }
-                payload = {"nonce": ch["nonce"], "pow": pow_val, "proof": str(proof), "device": device_obj}
-                v_r = await http.post(validate_path, headers=v_headers, json=payload)
-                v_r.raise_for_status()
-                ttl_ms = float(v_r.json().get("ttlMs", ch.get("ttlMs", 150000)))
-                self._valid_until = time.time() + ttl_ms / 1000.0
+                    ch_r = await http.get("/api/v1/challenge", headers=self._headers())
+                    ch_r.raise_for_status()
+                    ch = ch_r.json()
+
+                    pow_val = self._js.eval(f"globalThis.__chirp.pow({ch['nonce']!r}, {int(ch['bits'])})")
+                    device_obj = json.loads(self._js.eval("JSON.stringify(globalThis.__chirp.device())"))
+                    proof = self._js.eval(
+                        f"globalThis.__chirp.proof({ch['nonce']!r}, {pow_val}, JSON.parse({json.dumps(json.dumps(device_obj))}))"
+                    )
+
+                    validate_path = "/api/v1/validate"
+                    v_headers = {
+                        **self._headers(),
+                        **self._signed_headers("POST", validate_path),
+                        "content-type": "application/json",
+                    }
+                    payload = {"nonce": ch["nonce"], "pow": pow_val, "proof": str(proof), "device": device_obj}
+                    v_r = await http.post(validate_path, headers=v_headers, json=payload)
+                    v_r.raise_for_status()
+                    ttl_ms = float(v_r.json().get("ttlMs", ch.get("ttlMs", 150000)))
+                    self._valid_until = time.time() + ttl_ms / 1000.0
+                    return
+
+            raise RuntimeError("Unable to establish a valid Chirp session after re-authentication")
 
     async def _request(self, method: str, path_with_query: str, body: dict[str, Any] | None, proto_top: str) -> Any:
         await self.ensure_session()
-        sign_path = path_with_query.split("?", 1)[0]
+        # The browser signs the complete path, including the query string.
+        sign_path = path_with_query
 
         for attempt in range(3):
-            proxy = self._active_proxy or self.pool.next_proxy()
+            proxy = self._active_proxy if attempt == 0 else self.pool.next_proxy()
+            self._active_proxy = proxy
             try:
                 async with self._client(proxy) as http:
                     headers = {**self._headers(), **self._signed_headers(method, sign_path)}
@@ -155,6 +169,7 @@ class ChirpBridge:
 
                     if resp.status_code == 429:
                         self.pool.penalize(proxy, seconds=60.0)
+                        self._active_proxy = None
                         await asyncio.sleep(min(2.0 * (attempt + 1), 5.0))
                         continue
 
@@ -169,6 +184,7 @@ class ChirpBridge:
                     return resp.json()
             except httpx.HTTPError:
                 self.pool.penalize(proxy, seconds=20.0)
+                self._active_proxy = None
                 if attempt == 2:
                     raise
         return {}
@@ -239,6 +255,10 @@ class ChirpBridge:
                         "id": p.get("id"),
                         "text": p.get("text"),
                         "created_at": p.get("created_at"),
+                        "rank": p.get("rank"),
+                        "ui": p.get("ui"),
+                        "shard": p.get("shard"),
+                        "ab": p.get("ab"),
                         "author": {"id": author.get("id"), "handle": author.get("handle")},
                         "place": {"id": place.get("id"), "name": place.get("name"), "lat": place.get("lat"), "lng": place.get("lng")}
                         if place
