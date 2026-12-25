@@ -27,6 +27,19 @@ def _debug_enabled() -> bool:
     return os.environ.get("CHIRP_DEBUG", "").lower() in {"1", "true", "yes", "on"}
 
 
+MAX_ATTEMPTS = 3
+
+
+class PlaceholderDataError(Exception):
+    """Upstream answered successfully, but every record it sent was blank."""
+
+
+def _reject_placeholders(items: list[dict[str, Any]], text_field: str) -> None:
+    # A zero count alone can be legitimate, so require both a missing ID and blank text.
+    if items and all(not it.get("id") and not it.get(text_field) for it in items):
+        raise PlaceholderDataError(f"All {len(items)} upstream records were blank")
+
+
 class ChirpBridge:
     def __init__(self, settings: Settings) -> None:
         self.settings = settings
@@ -48,6 +61,14 @@ class ChirpBridge:
             settings.base_url,
             len(settings.proxies),
         )
+
+        # Organiser-approved experiment, off by default: send the device values
+        # recorded from the tester's own browser instead of the mocked ones.
+        self._recorded_device: dict[str, Any] | None = None
+        if settings.device_file:
+            with open(settings.device_file, encoding="utf-8") as handle:
+                self._recorded_device = json.load(handle)
+            logger.warning("Device experiment is ON: using recorded browser device values")
 
         self._js = quickjs.Context()
         self._js.eval(
@@ -172,6 +193,10 @@ class ChirpBridge:
 
                     pow_val = self._js.eval(f"globalThis.__chirp.pow({ch['nonce']!r}, {int(ch['bits'])})")
                     device_obj = json.loads(self._js.eval("JSON.stringify(globalThis.__chirp.device())"))
+                    if self._recorded_device is not None:
+                        if set(self._recorded_device) != set(device_obj):
+                            raise RuntimeError("Recorded device fields do not match the current boot script")
+                        device_obj = self._recorded_device
                     proof = self._js.eval(
                         f"globalThis.__chirp.proof({ch['nonce']!r}, {pow_val}, JSON.parse({json.dumps(json.dumps(device_obj))}))"
                     )
@@ -194,80 +219,89 @@ class ChirpBridge:
             raise RuntimeError("Unable to establish a valid Chirp session after re-authentication")
 
     async def _request(self, method: str, path_with_query: str, body: dict[str, Any] | None, proto_top: str) -> Any:
-        await self.ensure_session()
         # The browser signs the complete path, including the query string.
         sign_path = path_with_query
 
-        for attempt in range(3):
-            proxy = self._active_proxy if attempt == 0 else self.pool.next_proxy()
-            self._active_proxy = proxy
+        for attempt in range(MAX_ATTEMPTS):
+            last_attempt = attempt == MAX_ATTEMPTS - 1
             try:
+                await self.ensure_session()
+                # A failed attempt clears the active proxy. Pick another one here:
+                # None must only ever mean that no proxies are configured.
+                if self._active_proxy is None:
+                    self._active_proxy = self.pool.next_proxy()
+                proxy = self._active_proxy
+
                 async with self._client(proxy) as http:
                     headers = {**self._headers(), **self._signed_headers(method, sign_path)}
                     if body is not None:
                         headers["content-type"] = "application/json"
                     resp = await http.request(method, path_with_query, headers=headers, json=body)
 
-                    if _debug_enabled():
-                        logger.info(
-                            "Chirp response: method=%s path=%s status=%d content_type=%s bytes=%d attempt=%d",
-                            method,
-                            path_with_query,
-                            resp.status_code,
-                            resp.headers.get("content-type", ""),
-                            len(resp.content),
-                            attempt + 1,
-                        )
-                        logger.info(
-                            "Chirp current proxy: %s",
-                            f"{proxy.host}:{proxy.port}" if proxy else "direct",
-                        )
+                if _debug_enabled():
+                    logger.info(
+                        "Chirp response: method=%s path=%s status=%d content_type=%s bytes=%d attempt=%d",
+                        method,
+                        path_with_query,
+                        resp.status_code,
+                        resp.headers.get("content-type", ""),
+                        len(resp.content),
+                        attempt + 1,
+                    )
+                    logger.info(
+                        "Chirp current proxy: %s",
+                        f"{proxy.host}:{proxy.port}" if proxy else "direct",
+                    )
 
-                    if resp.status_code in (401, 403) and attempt < 2:
-                        self.pool.penalize(proxy, seconds=15.0)
-                        self._session_token = None
-                        await self.ensure_session(force=True)
-                        continue
+                if resp.status_code in (401, 403) and not last_attempt:
+                    self.pool.penalize(proxy, seconds=15.0)
+                    # The next attempt creates a new session and selects its proxy.
+                    self._session_token = None
+                    continue
 
-                    if resp.status_code == 429:
-                        self.pool.penalize(proxy, seconds=60.0)
-                        self._active_proxy = None
-                        await asyncio.sleep(min(2.0 * (attempt + 1), 5.0))
-                        continue
-
-                    resp.raise_for_status()
-                    ctype = resp.headers.get("content-type", "")
-                    if "protobuf" in ctype:
-                        raw_bytes = list(resp.content)
-                        decoded = self._js.eval(
-                            f"JSON.stringify(globalThis.__chirp.decode(new Uint8Array({raw_bytes!r}), {proto_top!r}))"
-                        )
-                        if _debug_enabled():
-                            logger.info(
-                            "Chirp protobuf raw: message_type=%s hex=%s",
-                            proto_top,
-                            resp.content.hex(),
-                        )
-                        logger.info(
-                            "Chirp protobuf decoded: message_type=%s response_bytes=%d decoded=%s",
-                                proto_top,
-                                len(resp.content),
-                                decoded[:1000],
-                            )
-                        return json.loads(decoded)
-                    return resp.json()
-            except httpx.HTTPError:
-                self.pool.penalize(proxy, seconds=20.0)
-                self._active_proxy = None
-                if attempt == 2:
+                resp.raise_for_status()
+            except httpx.HTTPError as exc:
+                status = exc.response.status_code if isinstance(exc, httpx.HTTPStatusError) else None
+                if status is not None and status < 500 and status != 429:
+                    # The request itself was rejected; another proxy will not help.
                     raise
-        return {}
+                self.pool.penalize(self._active_proxy, seconds=60.0 if status == 429 else 20.0)
+                self._active_proxy = None
+                if last_attempt:
+                    raise
+                if status == 429:
+                    await asyncio.sleep(min(2.0 * (attempt + 1), 5.0))
+                continue
+
+            if "protobuf" not in resp.headers.get("content-type", ""):
+                return resp.json()
+
+            raw_bytes = list(resp.content)
+            decoded = self._js.eval(
+                f"JSON.stringify(globalThis.__chirp.decode(new Uint8Array({raw_bytes!r}), {proto_top!r}))"
+            )
+            if _debug_enabled():
+                logger.info(
+                    "Chirp protobuf raw: message_type=%s hex=%s",
+                    proto_top,
+                    resp.content.hex(),
+                )
+                logger.info(
+                    "Chirp protobuf decoded: message_type=%s response_bytes=%d decoded=%s",
+                    proto_top,
+                    len(resp.content),
+                    decoded[:1000],
+                )
+            return json.loads(decoded)
+
+        raise AssertionError("unreachable: the last attempt returns or raises")
 
     async def lookup(self, query: str) -> dict[str, list[dict[str, Any]]]:
         await self.lookup_limiter.acquire()
         q = httpx.QueryParams({"q": query})
         data = await self._request("GET", f"/api/v1/typeahead?{q}", None, "TA")
         raw_items = data.get("items") or []
+        _reject_placeholders(raw_items, "label")
 
         places, hashtags, people, other = [], [], [], []
         for it in raw_items:
@@ -311,6 +345,7 @@ class ChirpBridge:
                 body["cursor"] = current_cursor
 
             data = await self._request("POST", "/api/v1/search/posts", body, "Resp")
+            _reject_placeholders(data.get("items") or [], "text")
             pages_fetched += 1
 
             meta = {

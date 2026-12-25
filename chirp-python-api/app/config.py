@@ -26,6 +26,7 @@ class Settings:
     proxies: list[ProxyEntry]
     debug: bool
     proxy_state_file: str
+    device_file: str = ""
 
 
 def load_settings() -> Settings:
@@ -58,4 +59,5 @@ def load_settings() -> Settings:
         proxies=proxies,
         debug=debug,
         proxy_state_file=proxy_state_file,
+        device_file=os.environ.get("CHIRP_DEVICE_FILE", ""),
     )

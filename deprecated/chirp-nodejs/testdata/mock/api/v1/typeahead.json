@@ -1,0 +1,10 @@
+{
+  "items": [
+    {"id": 1, "label": "Exampleville", "type": "place", "count": 5},
+    {"id": 2, "label": "Sample Bay שלום", "type": "place", "count": 1},
+    {"id": 3, "label": "#example", "type": "hashtag", "count": 3},
+    {"id": 4, "label": "#sample", "type": "hashtag", "count": 1},
+    {"id": 5, "label": "@example_user", "type": "user", "count": 4},
+    {"id": 6, "label": "@sample_user", "type": "user", "count": 3}
+  ]
+}

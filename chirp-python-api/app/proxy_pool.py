@@ -42,7 +42,8 @@ class ProxyPool:
             self._save_index()
             if self._cooldown_until.get(entry.url, 0.0) <= now:
                 return entry
-        return self._proxies[0]
+        # Everything is cooling down: use the proxy that recovers first.
+        return min(self._proxies, key=lambda entry: self._cooldown_until[entry.url])
 
     def penalize(self, entry: ProxyEntry | None, seconds: float = 30.0) -> None:
         if entry is None:

@@ -6,7 +6,7 @@ from pydantic import BaseModel, Field
 from fastapi.responses import JSONResponse
 
 from app.config import load_settings
-from app.chirp_client import ChirpBridge
+from app.chirp_client import ChirpBridge, PlaceholderDataError
 
 settings = load_settings()
 bridge = ChirpBridge(settings)
@@ -53,6 +53,14 @@ async def upstream_transport_error(_, exc: httpx.HTTPError):
     return JSONResponse(
         status_code=502,
         content={"error": "upstream_transport_error", "message": str(exc)},
+    )
+
+
+@app.exception_handler(PlaceholderDataError)
+async def upstream_placeholder_error(_, exc: PlaceholderDataError):
+    return JSONResponse(
+        status_code=502,
+        content={"error": "upstream_placeholder_data", "message": str(exc)},
     )
 
 

@@ -1,0 +1,6 @@
+{
+  "list": "items",
+  "filters": [
+    {"param": "q", "field": "label", "match": "contains"}
+  ]
+}
