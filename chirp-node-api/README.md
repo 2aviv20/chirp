@@ -5,6 +5,8 @@ This project contains a Fastify HTTP interface, a separate browser client and a 
 with `{"error":"handler_unavailable"}`. Starting Fastify does not launch Chromium,
 create a session, contact Chirp or use saved results as a fallback.
 
+See the [research report](../research.md) for the move from QuickJS to Playwright and the [repository README](../README.md) for the working Python demo.
+
 ## Local setup
 
 Use Node.js 22 or newer. Run these commands from `chirp-node-api` in PowerShell.
@@ -74,6 +76,11 @@ empty items array is preserved.
 
 ## Test scope
 
-The tests exercise Fastify with local handlers, missing configuration, input validation,
-error handling and decoding of the 34 saved responses in `recordings.json`.
-The decoder tests also check the Amsterdam fields and reject truncated inputs.
+All 12 offline tests passed in the latest local run.
+
+| Test file | Coverage |
+| --- | --- |
+| [app.test.js](tests/app.test.js) | Query validation, handler errors, empty results and the absence of a recording fallback |
+| [config.test.js](tests/config.test.js) | Optional `.env` loading and shell variable precedence |
+| [pagination.test.js](tests/pagination.test.js) | Independent concurrent searches, empty pages, repeated cursors and failed later pages |
+| [provider.test.js](tests/provider.test.js) | Decoding 34 saved responses, checking Amsterdam fields and rejecting truncated input |
