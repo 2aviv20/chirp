@@ -2,11 +2,28 @@
 
 ## Why I moved from Python and QuickJS to Node.js and Playwright
 
-My first implementation used Python, FastAPI and QuickJS. **The live Python client failed to return usable lookup data.** For the same `new york` query, Chrome returned a place named New York with ID 140. In two Python runs I received HTTP 200 and a record of type `place`, but the ID was zero and the label was empty.
+My first implementation used Python, FastAPI and QuickJS to execute the JavaScript supplied by the boot endpoint.
 
-I checked the response bytes before blaming the decoder. Both Python responses already contained two zero integers and an empty string. The browser had a valid result for the full query, and the Python client had received a record with no usable identifier. I still could not explain why the responses differed.
+Although session initialization and validation appeared successful, the live Python client consistently received HTTP 200 responses containing placeholder records. Entity types were present, but IDs, labels and counts were empty or zero.
 
-That finding changed how I approached the project. I wrote a second implementation, `chirp-node-api`, using Playwright to run Chromium in place of the embedded QuickJS runtime. I wanted to keep the browser-dependent work in the environment where I had seen the original application work.
+I investigated whether the problem originated in JavaScript execution or Protobuf decoding by running two offline experiments.
+
+| Experiment | QuickJS | Chromium |
+| --- | --- | --- |
+| Boot script initialization | 20/20 successful | 20/20 successful |
+| Exported object structure | 6 properties | 6 properties |
+| Protobuf decoding | 34/34 successful | 34/34 successful |
+| Decoded JSON comparison | Identical | Identical |
+
+These results showed that both engines could initialize the tested boot script and decode the recorded responses consistently.
+
+However, successful script initialization does not guarantee that every exported function behaves identically at runtime. QuickJS is a standalone JavaScript engine, while Chromium provides a complete browser environment, including APIs such as Canvas, WebGL, the DOM and Navigator.
+
+This distinction motivated me to reconsider my architecture. I decided to build a second implementation using Node.js and Playwright, keeping browser-dependent JavaScript execution inside Chromium while managing application state, HTTP communication and Protobuf decoding separately in Node.js.
+
+I also wanted to stay closer to the original `app.js` implementation and reduce the complexity introduced by translating behavior between Python and JavaScript.
+
+**The decision to switch runtimes was based on a compatibility hypothesis.** I have not established that missing browser APIs caused the placeholder responses, and I have not yet verified the new Node.js implementation end to end against the live platform.
 
 ## How the standalone Node.js client works
 
